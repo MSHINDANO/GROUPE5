@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+import socket
+import threading
+import time
+import sys
+from datetime import datetime
+
+THREADS = 100
+TIMEOUT = 1.0
+
+COMMON_PORTS = {
+    22: "SSH", 80: "HTTP", 443: "HTTPS", 21: "FTP",
+    25: "SMTP", 3306: "MySQL", 5432: "PostgreSQL"
+}
+
+class Scanner:
+    def __init__(self, target):
+        self.target = target
+        self.results = []
+        self.lock = threading.Lock()
+        
+    def scan_port(self, port):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(TIMEOUT)
+            result = sock.connect_ex((self.target, port))
+            sock.close()
+            if result == 0:
+                service = COMMON_PORTS.get(port, "unknown")
+                banner = self.grab_banner(port)
+                os_detected = self.detect_os(port)
+                with self.lock:
+                    self.results.append({'port': port, 'service': service, 'banner': banner, 'os': os_detected})
+                print(f"  ✅ Port {port} ouvert - {service}")
+            return result == 0
+        except:
+            return False
+            
+    def grab_banner(self, port):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(2)
+            sock.connect((self.target, port))
+            probes = {21: b"USER test\r\n", 22: b"SSH-2.0-Test\r\n", 80: b"HEAD / HTTP/1.0\r\n\r\n"}
+            probe = probes.get(port, b"\r\n")
+            sock.send(probe)
+            banner = sock.recv(256).decode('utf-8', errors='ignore').strip()
+            sock.close()
+            return banner[:80] if banner else "Aucune bannière"
+        except:
+            return "Non récupérable"
+            
+    def detect_os(self, port):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.connect((self.target, port))
+            ttl = sock.getsockopt(socket.IPPROTO_IP, socket.IP_TTL)
+            sock.close()
+            if ttl <= 64:
+                return f"Linux/Unix (TTL={ttl})"
+            elif ttl <= 128:
+                return f"Windows (TTL={ttl})"
+            return f"Autre (TTL={ttl})"
+        except:
+            return "Non détecté"
+            
+    def scan(self):
+        print(f"\n[*] Scan de {self.target}\n")
+        start = time.time()
+        threads = []
+        for port in COMMON_PORTS.keys():
+            t = threading.Thread(target=self.scan_port, args=(port,))
+            t.daemon = True
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+        elapsed = time.time() - start
+        self.generate_html(elapsed)
+        
+    def generate_html(self, duration):
+        html = f"""<!DOCTYPE html>
+<html>
+<head><title>Scan Rapport</title>
+<style>
+body {{ font-family: monospace; background: #1e1e2e; color: #fff; padding: 20px; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ border: 1px solid #555; padding: 10px; }}
+th {{ background: #2a2a3e; }}
+</style>
+</head>
+<body>
+<h1>🔍 Scan Rapport</h1>
+<p>Cible: {self.target}</p>
+<p>Date: {datetime.now()}</p>
+<p>Durée: {duration:.2f}s</p>
+<table><tr><th>Port</th><th>Service</th><th>Bannière</th><th>OS</th></tr>"""
+        for r in self.results:
+            html += f"<tr><td>{r['port']}</td><td>{r['service']}</td><td>{r['banner']}</td><td>{r['os']}</td></tr>"
+        html += "</table></body></html>"
+        with open("scan_report.html", "w") as f:
+            f.write(html)
+        print(f"\n✅ Rapport: scan_report.html")
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print("Usage: python3 scanner.py <IP>")
+        sys.exit(1)
+    Scanner(sys.argv[1]).scan()
