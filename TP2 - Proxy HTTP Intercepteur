@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+import socket
+import threading
+import time
+from datetime import datetime
+
+PROXY_HOST = '127.0.0.1'
+PROXY_PORT = 8888
+BLOCKLIST_FILE = 'blocklist.txt'
+LOG_FILE = 'proxy.log'
+
+total_requests = 0
+total_bytes = 0
+
+def load_blocklist():
+    blocklist = set()
+    try:
+        with open(BLOCKLIST_FILE, 'r') as f:
+            for line in f:
+                domain = line.strip().lower()
+                if domain and not domain.startswith('#'):
+                    blocklist.add(domain)
+    except:
+        blocklist = {'facebook.com', 'twitter.com'}
+    return blocklist
+
+def log_request(method, url, status_code, size_bytes):
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    log_line = f"[{timestamp}] {method} {url} → {status_code} {size_bytes}"
+    print(log_line)
+    with open(LOG_FILE, 'a') as f:
+        f.write(log_line + '\n')
+
+def handle_client(client_socket, client_addr):
+    global total_requests, total_bytes
+    try:
+        client_socket.settimeout(10)
+        data = client_socket.recv(8192)
+        if not data:
+            return
+        request = data.decode('utf-8', errors='ignore')
+        lines = request.split('\r\n')
+        first_line = lines[0]
+        parts = first_line.split(' ')
+        if len(parts) < 3:
+            return
+        method = parts[0]
+        url = parts[1]
+        host = None
+        for line in lines[1:]:
+            if line.lower().startswith('host:'):
+                host = line.split(':', 1)[1].strip()
+                break
+        if not host:
+            return
+        blocklist = load_blocklist()
+        if host.lower() in blocklist:
+            client_socket.send(b"HTTP/1.1 403 Forbidden\r\n\r\n<h1>403 Blocked</h1>")
+            log_request(method, f"http://{host}", 403, 0)
+            return
+        target = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        target.connect((host, 80))
+        target.send(data)
+        response = b""
+        while True:
+            chunk = target.recv(8192)
+            if not chunk:
+                break
+            response += chunk
+        client_socket.send(response)
+        log_request(method, f"http://{host}", 200, len(response))
+        total_requests += 1
+        total_bytes += len(response)
+    except:
+        pass
+    finally:
+        client_socket.close()
+
+def stats_reporter():
+    last_req, last_bytes = 0, 0
+    while True:
+        time.sleep(10)
+        global total_requests, total_bytes
+        req_diff = total_requests - last_req
+        bytes_diff = total_bytes - last_bytes
+        last_req, last_bytes = total_requests, total_bytes
+        print(f"\n📊 Stats: {req_diff} req/s, {bytes_diff/1024:.1f} KB/s\n")
+
+def main():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((PROXY_HOST, PROXY_PORT))
+    server.listen(10)
+    print(f"[*] Proxy démarré sur {PROXY_HOST}:{PROXY_PORT}")
+    threading.Thread(target=stats_reporter, daemon=True).start()
+    while True:
+        client, addr = server.accept()
+        threading.Thread(target=handle_client, args=(client, addr), daemon=True).start()
+
+if __name__ == "__main__":
+    main()
